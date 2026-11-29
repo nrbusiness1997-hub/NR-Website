@@ -1,4 +1,4 @@
-// NR Capitals website - zero-dependency Node.js server
+// NR Capitals website - zero-dependency Node.js server with Supabase Cloud Sync
 // Run: node server.js   (Node 18+)
 'use strict';
 process.env.TZ = 'Asia/Kolkata'; // hamesha Indian time (IST), server kahin bhi chale
@@ -22,7 +22,11 @@ const ADMIN_USER = process.env.ADMIN_USER || 'admin';
 const ADMIN_PASS = process.env.ADMIN_PASS || 'Quark@1997';
 const TG_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const TG_CHAT = process.env.TELEGRAM_CHAT_ID || '';
-const TRUST_PROXY = process.env.TRUST_PROXY === '1';
+const TRUST_PROXY = process.env.TRUST_PROXY !== '0'; // Render proxy ke liye default ON
+
+const SB_URL = (process.env.SUPABASE_URL || '').replace(/\/+$/, '');
+const SB_KEY = process.env.SUPABASE_SERVICE_KEY || '';
+const CLOUD_ON = !!(SB_URL && SB_KEY);
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DATA_DIR = path.join(__dirname, 'data');
@@ -39,6 +43,86 @@ const MIME = {
   '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp',
   '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8',
 };
+
+// ---------- Supabase Cloud Sync (website_storage table) ----------
+const pendingSync = new Set();
+let syncTimer = null;
+
+function sbHeaders(extra) {
+  return Object.assign({
+    'apikey': SB_KEY,
+    'Authorization': 'Bearer ' + SB_KEY,
+    'Content-Type': 'application/json'
+  }, extra || {});
+}
+
+async function sbFetch(query, opts) {
+  const res = await fetch(SB_URL + '/rest/v1/website_storage' + query, opts);
+  if (!res.ok) {
+    const txt = await res.text().catch(() => '');
+    throw new Error('Supabase HTTP ' + res.status + ': ' + txt);
+  }
+  return res;
+}
+
+function readAll(file) {
+  try {
+    return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => {
+      try { return JSON.parse(l); } catch (_) { return null; }
+    }).filter(Boolean);
+  } catch (_) { return []; }
+}
+
+async function flushCloud() {
+  if (!CLOUD_ON || !pendingSync.size) return;
+  const keys = Array.from(pendingSync);
+  pendingSync.clear();
+  for (const key of keys) {
+    try {
+      const filePath = path.join(DATA_DIR, key);
+      const rows = readAll(filePath).slice(-2000); // latest 2000 records safe rakhein
+      const payload = [{ key, value: rows, updated_at: new Date().toISOString() }];
+      await sbFetch('?on_conflict=key', {
+        method: 'POST',
+        headers: sbHeaders({ 'Prefer': 'resolution=merge-duplicates,return=minimal' }),
+        body: JSON.stringify(payload)
+      });
+    } catch (e) {
+      console.error('[Supabase Sync Error]', key, e.message);
+      pendingSync.add(key);
+    }
+  }
+}
+
+function scheduleSync(file) {
+  if (!CLOUD_ON) return;
+  pendingSync.add(path.basename(file));
+  if (syncTimer) clearTimeout(syncTimer);
+  syncTimer = setTimeout(flushCloud, 1500);
+}
+
+async function cloudBoot() {
+  if (!CLOUD_ON) {
+    console.log('Cloud Sync: BAND (Supabase keys nahi mili)');
+    return;
+  }
+  try {
+    const res = await sbFetch('?select=key,value', { headers: sbHeaders() });
+    const rows = await res.json();
+    let restored = 0;
+    for (const r of rows) {
+      if (r && r.key && Array.isArray(r.value)) {
+        const lines = r.value.map((item) => JSON.stringify(item)).join('\n');
+        fs.writeFileSync(path.join(DATA_DIR, r.key), lines ? lines + '\n' : '');
+        restored++;
+      }
+    }
+    console.log('Cloud Sync: CHALU (Supabase website_storage) | Restored files: ' + restored);
+  } catch (e) {
+    console.error('[Supabase Boot Error]', e.message);
+    process.exit(1); // Data overwrite se bachane ke liye fail-safe
+  }
+}
 
 // ---------- helpers ----------
 const IST = 'Asia/Kolkata';
@@ -72,15 +156,10 @@ function sourceOf(ref, host) {
 }
 
 function append(file, obj) {
-  fs.appendFile(file, JSON.stringify(obj) + '\n', (e) => { if (e) console.error('write error:', e.message); });
-}
-
-function readAll(file) {
-  try {
-    return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => {
-      try { return JSON.parse(l); } catch (_) { return null; }
-    }).filter(Boolean);
-  } catch (_) { return []; }
+  fs.appendFile(file, JSON.stringify(obj) + '\n', (e) => {
+    if (e) console.error('write error:', e.message);
+    else scheduleSync(file);
+  });
 }
 
 function notify(text) {
@@ -127,7 +206,7 @@ function send(res, code, body, headers = {}) {
 }
 
 function isAdmin(req) {
-  if (!ADMIN_PASS) return false; // admin disabled until a password is set
+  if (!ADMIN_PASS) return false;
   const h = req.headers.authorization || '';
   if (!h.startsWith('Basic ')) return false;
   const [u, ...p] = Buffer.from(h.slice(6), 'base64').toString('utf8').split(':');
@@ -168,7 +247,7 @@ async function api(req, res, url) {
 
   if (url.pathname === '/api/demo') {
     if (limited(ip, 'demo', 5)) return send(res, 429, { ok: false, error: 'Bahut baar submit hua. Thodi der baad try karein.' });
-    if (clip(b.website, 50)) return send(res, 200, { ok: true }); // honeypot: bots ko chup-chaap OK
+    if (clip(b.website, 50)) return send(res, 200, { ok: true });
     const d = {
       t: new Date().toISOString(), name: clip(b.name, 80), shop: clip(b.shop, 100),
       phone: clip(b.phone, 20).replace(/[^\d+]/g, ''), city: clip(b.city, 60),
@@ -263,9 +342,15 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => {
-  console.log(`\nNR Capitals website chalu hai:  http://localhost:${PORT}`);
-  console.log(ADMIN_PASS ? `Admin dashboard:               http://localhost:${PORT}/admin`
-    : '⚠️  ADMIN_PASS set nahi hai, isliye /admin band hai. .env.example ko .env me copy karke password daalein.');
-  console.log(TG_TOKEN && TG_CHAT ? 'Telegram alerts: ON\n' : 'Telegram alerts: OFF (optional, README dekhein)\n');
-});
+process.on('SIGTERM', async () => { await flushCloud(); process.exit(0); });
+process.on('SIGINT', async () => { await flushCloud(); process.exit(0); });
+
+(async function start() {
+  await cloudBoot();
+  server.listen(PORT, () => {
+    console.log(`\nNR Capitals website chalu hai:  http://localhost:${PORT}`);
+    console.log(ADMIN_PASS ? `Admin dashboard:               http://localhost:${PORT}/admin`
+      : '⚠️  ADMIN_PASS set nahi hai, isliye /admin band hai.');
+    console.log(TG_TOKEN && TG_CHAT ? 'Telegram alerts: ON\n' : 'Telegram alerts: OFF (optional, README dekhein)\n');
+  });
+})();
