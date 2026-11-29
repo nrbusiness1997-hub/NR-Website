@@ -1,0 +1,28 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NR Capitals Admin</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:0;background:#f3f7f5;color:#16302a}
+header{background:#0d4a3f;color:#fff;padding:14px 20px;display:flex;justify-content:space-between;align-items:center}
+header a{color:#fff;background:#e8590c;padding:8px 14px;border-radius:8px;text-decoration:none;font-weight:600}
+main{max-width:1200px;margin:auto;padding:20px}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.c{background:#fff;border-radius:10px;padding:14px;border:1px solid #dce8e3}.c b{display:block;font-size:28px;color:#0d4a3f}
+h2{margin:28px 0 8px}.box{background:#fff;border:1px solid #dce8e3;border-radius:10px;overflow:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}th,td{padding:8px 10px;border-bottom:1px solid #e6efeb;text-align:left;white-space:nowrap}th{background:#eaf2ef}
+</style></head><body>
+<header><b>NR Capitals Admin</b><a href="/api/admin/demos.csv">Download demos CSV</a></header>
+<main>
+<div class="cards" id="cards"></div>
+<h2>Demo bookings</h2><div class="box"><table id="demos"></table></div>
+<h2>Recent visits</h2><div class="box"><table id="visits"></table></div>
+</main>
+<script>
+var esc=function(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})};
+function table(id,cols,rows){document.getElementById(id).innerHTML='<tr>'+cols.map(function(c){return'<th>'+c[0]+'</th>'}).join('')+'</tr>'+
+ (rows.length?rows.map(function(r){return'<tr>'+cols.map(function(c){return'<td>'+esc(c[1]==='t'?new Date(r.t).toLocaleString():r[c[1]])+'</td>'}).join('')+'</tr>'}).join(''):'<tr><td>No data yet</td></tr>')}
+function load(){fetch('/api/admin/data',{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){
+ var t=d.totals,L=[['Visits today',t.visitsToday],['Unique today',t.uniqueToday],['Total visits',t.visitsAll],['Unique total',t.uniqueAll],['Demo bookings',t.demos],['Saw pricing',t.sawPricing],['Clicked demo',t.clickedDemo]];
+ document.getElementById('cards').innerHTML=L.map(function(x){return'<div class="c">'+x[0]+'<b>'+x[1]+'</b></div>'}).join('');
+ table('demos',[['Time','t'],['Name','name'],['Shop','shop'],['Phone','phone'],['City','city'],['Slot','slot'],['Plan','plan'],['Message','message']],d.demos);
+ table('visits',[['Time','t'],['Device','device'],['Source','source'],['Lang','lang'],['IP','ip']],d.visits)})}
+load();setInterval(load,30000);
+</script></body></html>
